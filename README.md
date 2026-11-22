@@ -40,7 +40,8 @@ dsh plugin --profile <profile> add ./fish-heart
 |---|---|
 | `POST /api/fish-heart/state` | 查状态（公开视图） |
 | `POST /api/fish-heart/command` `{action:"status"}` | 同 `state` |
-| `POST /api/fish-heart/command` `{action:"perceive", text:"…"}` | 喂一条用户消息做情绪感知 |
+| `POST /api/fish-heart/command` `{action:"perceive", text:"…", who:"QQ号", private:true}` | 喂一条用户消息做情绪感知；`who` 让「同一个人连夸」才递减，`private` 让期待通道生效 |
+| `POST /api/fish-heart/command` `{action:"spoke"}` | 记一次「主动开口」时间戳；下一条私聊隔 30 分钟–6 小时会自动补一次 `ignore`（期待 +12 / 反刍 +4） |
 | `POST /api/fish-heart/command` `{action:"event", kind:"…"}` | 直接注入事件（`praise`/`blame`/`comfort`/`hug`/`ignore`/`dismiss`/`curious`/`wish-fulfilled`） |
 | `POST /api/fish-heart/command` `{action:"calm"\|"reset"\|"tick"}` | 清责怪 / 重置 / 手动心跳 |
 
@@ -50,9 +51,10 @@ dsh plugin --profile <profile> add ./fish-heart
 
 本插件**不负责消息收发**，只暴露上面的 HTTP API。集成方式（以 SnowLuma OneBot 桥接为例）：
 
-1. 桥接收到消息时，把文本转发给 `POST /api/fish-heart/command`（`action:"perceive"`）。
-2. 桥接周期性（如每 60 秒）调 `action:"status"`，把返回的七维/档位/念头/作息拼进自己的提示词。
-3. 桥接拦截一条命令（如 `/心`），调 `action:"status"` 回显状态。
+1. 桥接收到消息时，把文本转发给 `POST /api/fish-heart/command`（`action:"perceive"`，带上 `who`；私聊带 `private:true`）。
+2. 桥接主动开口（proactive）后立刻调一次 `action:"spoke"`，期待维度才有「涨」的通道。
+3. 桥接周期性（如每 60 秒）调 `action:"status"`，把返回的七维/档位/念头/作息拼进自己的提示词。
+4. 桥接拦截一条命令（如 `/心`），调 `action:"status"` 回显状态。
 
 这样插件就是「纯情绪状态源」，与桥接、人格卡、记忆各司其职——不抢通道、不重复造桥。
 
@@ -61,7 +63,7 @@ dsh plugin --profile <profile> add ./fish-heart
 - **七维**（0–100）：
   - 事件驱动：依恋 `attachment` / 反刍 `rumination` / 亲密 `intimacy` / 压力 `pressure` / 喜悦 `joy`
   - 脚本驱动：疲惫 `fatigue`（按钟点）/ 好奇 `curiosity`（按发问）
-- **两条快变量**：期待 `expectation`（主动后没回就涨）、责怪压力 `blamePressure`（被责怪/敷衍才涨，决定档位）。
+- **两条快变量**：期待 `expectation`（主动后没回就涨；桥接调 `spoke` 后，下一条私聊隔 30 分钟–6 小时自动补 `ignore`）、责怪压力 `blamePressure`（被责怪/敷衍才涨，决定档位）。
 - **六档**（由 `blamePressure` 映射）：
 
   | 档位 | 责怪区间 | 附加条件 |
@@ -138,7 +140,7 @@ dsh plugin --profile <profile> add ./fish-heart
 
 ## 数据与隐私
 
-全部状态在一个文件 `$DSH_HOME/fish-heart/state.json`。只存数值、念头、最近 5 条责怪原句；**不存聊天全文、不存图片、不建数据库**。
+全部状态在一个文件 `$DSH_HOME/fish-heart/state.json`（多实例可用 `FISH_HEART_DIR` 改目录，优先级高于 `DSH_HOME`）。只存数值、念头、最近 5 条责怪原句；**不存聊天全文、不存图片、不建数据库**。
 
 ## 目录
 
@@ -159,7 +161,7 @@ fish-heart/
 
 ```bash
 node test/smoke.mjs         # 基本行为，18 项
-node test/regressions.mjs   # 回归，26 项（接线层那段需要能解析到 @deepseek-ai/schemastery，否则自动跳过）
+node test/regressions.mjs   # 回归，35 项（接线层那段需要能解析到 @deepseek-ai/schemastery，否则自动跳过）
 ```
 
 ## 已知限制
@@ -168,10 +170,21 @@ node test/regressions.mjs   # 回归，26 项（接线层那段需要能解析�
 - **档位有滞后**：`state.tier` 由 tick（默认 5 分钟）重算，责怪压力刚衰减到跨档时，显示可能最多晚 5 分钟。要即时，读状态时现算 `deriveTier(state)` 即可（纯函数，不落盘）。
 - **轻度责怪无通道**：`BLAME_RE` 只收重度词（你他妈 / 废物 / 傻逼 …），「别生气 / 生气」不触发。轻度不满目前读不出来，需要自己扩词表或接 LLM。
 - **标签不是按强度排序**：按固定顺序（紧绷 → 黏人 / 想亲近 → 走神 → 开心 → 好奇）取前两个，压力高时「紧绷」总占一个位。想按强度取，把 `LABEL_RULES` 换成分数排序即可。
-- **期待需要外部驱动**：插件自身不发 `ignore`（它不知道「主动开口后有没有人回」），`expectation` 只能由桥接通过 `action:"event", kind:"ignore"` 注入，或随时间回落。
+- **期待依赖桥接报「开口」**：插件自己不发消息，不知道何时主动开口。桥接调 `action:"spoke"` 后，下一条**私聊**消息按 30 分钟–6 小时窗口自动补 `ignore`；群聊不自动记（任何群友说话都算“回了”，信号不可靠），要记就显式 `action:"event", kind:"ignore"`。不接 `spoke` 时 `expectation` 仍只降不升，和旧版一样。
 - 主动说话（proactive）不在本版；状态与接口已就绪，可在此基础上扩展。
 
 ## 变更记录
+
+### v0.3.1（2026-11-22）
+
+把「期待」这条一直空转的维度接上，并修两个部署里真会咬人的点：
+
+- **期待通道**：新增 `action:"spoke"`。桥接主动开口后记时间戳；下一条私聊隔 30 分钟–6 小时补一次 `ignore`（期待 +12 / 反刍 +4），30 分钟内算回复、超过 6 小时算睡觉/忙，都不记。群聊不自动记，避免“任何群友说话都算回了”的假信号。
+- **夸的边际递减按人算**：30 分钟窗口从「全局第 N 次」改成「同一人第 N 次」。不同人各算各的，不再出现“群里两个人各夸一句就封顶”。老桥接不传 `who` 时退回全局窗口，行为不变。
+- **落盘失败不占节流窗口**：以前写盘失败也会把 `lastPersistAt` 推后 10 分钟，一次 EPERM/磁盘满会把后面所有 tick 吞掉；现在只有写成功才推。
+- **`FISH_HEART_DIR`**：多实例/自定义部署可直接指定数据目录，优先于 `DSH_HOME`。
+- `publicView` 暴露 `lastSpokeAt`，排查“期待为什么没涨”有据可查。
+- 回归测试 26 → 35 项（期待窗口 4 项、按人夸赞 3 项、旧状态迁移 1 项、数据目录 1 项）。
 
 ### v0.3.0
 

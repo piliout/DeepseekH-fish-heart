@@ -5,7 +5,11 @@
 // 接线层（perceiveText）需要 @deepseek-ai/schemastery；没装就跳过那一段，纯逻辑照跑。
 
 import assert from 'node:assert/strict';
-import { createState, applyEvent, tick, deriveTier } from '../lib/heart.js';
+import path from 'node:path';
+import {
+  createState, normalizeState, applyEvent, tick, deriveTier,
+  settleSpokenGap, defaultDataDir,
+} from '../lib/heart.js';
 
 let pass = 0;
 let fail = 0;
@@ -192,6 +196,81 @@ if (perceiveText) {
   check('引用块里 @别人 不影响正常回复的归因', () => {
     const text = '[QQ会话 group:1] [小明(QQ:2)]: 你真好看\n\n[引用]\n@99 我喜欢你';
     assert.equal(hit(text, G()), 'praise');
+  });
+}
+
+// ── 2026-11-22：期待通道 / 夸按人 / 数据目录 ─────────────────────────────
+{
+  const t = 1_800_000_000_000;
+
+  check('同一个人 30 分钟内连夸：6 / 3 / 2 / 0 递减', () => {
+    const s = createState(0);
+    const joy = [];
+    for (let i = 0; i < 4; i += 1) {
+      const before = s.dims.joy;
+      applyEvent(s, { kind: 'praise', who: 'A' }, t + i * 1000);
+      joy.push(s.dims.joy - before);
+    }
+    assert.deepEqual(joy, [6, 3, 2, 0]); // 1.5 被 clampDim 四舍五入到 2
+  });
+
+  check('不同人各算各的：A 夸满后 B 仍 +6', () => {
+    const s = createState(0);
+    for (let i = 0; i < 4; i += 1) applyEvent(s, { kind: 'praise', who: 'A' }, t + i * 1000);
+    const before = s.dims.joy;
+    applyEvent(s, { kind: 'praise', who: 'B' }, t + 5000);
+    assert.equal(s.dims.joy - before, 6);
+  });
+
+  check('不带 who 的老调用退回全局窗口（行为不变）', () => {
+    const s = createState(0);
+    for (let i = 0; i < 4; i += 1) applyEvent(s, { kind: 'praise' }, t + i * 1000);
+    const before = s.dims.joy;
+    applyEvent(s, { kind: 'praise' }, t + 5000);
+    assert.equal(s.dims.joy - before, 0);
+  });
+
+  check('旧版纯数字 praiseWindow 能读回（不丢窗口）', () => {
+    const s = normalizeState({ praiseWindow: [t - 1000, t] });
+    assert.equal(s.praiseWindow.length, 2);
+    assert.deepEqual(s.praiseWindow[1], { t, who: '' });
+  });
+
+  check('期待：30 分钟内算回复，不记 ignore', () => {
+    const s = createState(0);
+    s.lastSpokeAt = t;
+    assert.equal(settleSpokenGap(s, { now: t + 10 * 60000, isPrivate: true }), null);
+    assert.equal(s.expectation, 0);
+    assert.equal(s.lastSpokeAt, 0);
+  });
+
+  check('期待：30 分钟~6 小时补一次 ignore（+12）', () => {
+    const s = createState(0);
+    s.lastSpokeAt = t;
+    const r = settleSpokenGap(s, { now: t + 45 * 60000, isPrivate: true });
+    assert.equal(r?.kind, 'ignore');
+    assert.equal(s.expectation, 12);
+    assert.equal(s.lastSpokeAt, 0);
+  });
+
+  check('期待：超过 6 小时不记（多半在睡觉）', () => {
+    const s = createState(0);
+    s.lastSpokeAt = t;
+    assert.equal(settleSpokenGap(s, { now: t + 7 * 3600000, isPrivate: true }), null);
+    assert.equal(s.expectation, 0);
+  });
+
+  check('期待：群聊不自动记，标记保留给私聊', () => {
+    const s = createState(0);
+    s.lastSpokeAt = t;
+    assert.equal(settleSpokenGap(s, { now: t + 45 * 60000, isPrivate: false }), null);
+    assert.equal(s.expectation, 0);
+    assert.equal(s.lastSpokeAt, t);
+  });
+
+  check('FISH_HEART_DIR 优先于 DSH_HOME', () => {
+    const dir = path.join('D:', 'custom-heart');
+    assert.equal(defaultDataDir({ FISH_HEART_DIR: dir, DSH_HOME: '/x' }), dir);
   });
 }
 
