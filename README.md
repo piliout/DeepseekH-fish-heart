@@ -160,6 +160,7 @@ fish-heart/
 ## 自测
 
 ```bash
+npm test                    # 等价于下面两条
 node test/smoke.mjs         # 基本行为，18 项
 node test/regressions.mjs   # 回归，35 项（接线层那段需要能解析到 @deepseek-ai/schemastery，否则自动跳过）
 ```
@@ -174,6 +175,11 @@ node test/regressions.mjs   # 回归，35 项（接线层那段需要能解析�
 - 主动说话（proactive）不在本版；状态与接口已就绪，可在此基础上扩展。
 
 ## 变更记录
+
+### v0.3.2
+
+- **作息时间零填充修复**：`createState` 使用 `hm()` 格式化默认 `bedtime`/`wakeAt`，避免整点配置（如 `[0, 0]`）被序列化成 `"0:0"`。
+- **工程化补齐**：`package.json` 新增 `npm test` 入口，并补齐 `.github/workflows/test.yml`（Node 22 / 24）。
 
 ### v0.3.1（2026-11-22）
 
